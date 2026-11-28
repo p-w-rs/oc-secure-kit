@@ -33,6 +33,8 @@ export interface ShellCaller {
 export interface Supply {
   /** Variables added to that shell's environment. */
   readonly env: Record<string, string>
+  /** Folders put first on that shell's PATH (the plugin's own tools); other commands keep their PATH. */
+  readonly path?: readonly string[]
   /** One-line explanations appended to the result for the agent. */
   readonly notes: string[]
   /** Secret values were supplied, so the command's output is masked. */
@@ -273,7 +275,12 @@ export class ShellSupplier {
       const queue = this.#pending.get(event.command)
       const pending = queue?.shift()
       if (!queue?.length) this.#pending.delete(event.command)
-      if (pending) Object.assign(event.env, pending.supply.env)
+      if (!pending) return
+      Object.assign(event.env, pending.supply.env)
+      if (pending.supply.path?.length) {
+        const current = (event.env.PATH ?? process.env.PATH ?? "").split(":").filter(dir => dir && !pending.supply.path!.includes(dir))
+        event.env.PATH = [...pending.supply.path, ...current].join(":")
+      }
     } catch (error) { this.options.warn("could not add shell values", error) }
   }
 

@@ -35,6 +35,27 @@ test("supplies env only to the matching shell, masks and annotates its output", 
   supplier.dispose()
 })
 
+test("a supply's path goes first on that command's PATH only, without duplicates", async () => {
+  const supplier = new ShellSupplier({
+    plugin: "oc-test", redactor: new Redactor(), warn: () => {},
+    prepare: async command => command.startsWith("git") ? { env: { GIT_X: "1" }, path: ["/tools/shims"], notes: [], secrets: false } : undefined,
+  })
+  await supplier.before({ ...ctx("a"), input: { command: "git status" } })
+  await supplier.before({ ...ctx("b"), input: { command: "ls" } })
+  const mine = { command: "git status", env: { PATH: "/usr/bin:/tools/shims:/bin", HOME: "/h" } as Record<string, string | undefined> }
+  const other = { command: "ls", env: { PATH: "/usr/bin:/bin" } as Record<string, string | undefined> }
+  supplier.create(other)
+  supplier.create(mine)
+  assert.deepEqual(mine.env, { PATH: "/tools/shims:/usr/bin:/bin", HOME: "/h", GIT_X: "1" })
+  assert.deepEqual(other.env, { PATH: "/usr/bin:/bin" })
+  // Without a PATH in the event, the server's own PATH follows the tools.
+  await supplier.before({ ...ctx("c"), input: { command: "git log" } })
+  const bare = { command: "git log", env: {} as Record<string, string | undefined> }
+  supplier.create(bare)
+  assert.equal(bare.env.PATH, ["/tools/shims", ...(process.env.PATH ?? "").split(":").filter(dir => dir && dir !== "/tools/shims")].join(":"))
+  supplier.dispose()
+})
+
 test("a failing prepare never blocks the command", async () => {
   const warnings: string[] = []
   const supplier = new ShellSupplier({ plugin: "oc-test", redactor: new Redactor(), warn: m => warnings.push(m), prepare: async () => { throw new Error("boom") } })

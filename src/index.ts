@@ -1,5 +1,5 @@
 /** Version of the secure-kit API, so plugins can report which vendored copy they run. */
-export const SECURE_KIT_VERSION = "1.2.2"
+export const SECURE_KIT_VERSION = "1.3.0"
 
 export { BUNDLE_FORMAT, DEFAULT_COST, MIN_PASSPHRASE_LENGTH, decryptBundle, diffRecords, encryptBundle, inspectBundle } from "./bundle.js"
 export type { BundleEnvelope, BundleHeader, DiffItem, DiffStatus, KdfParams, Migrations } from "./bundle.js"
@@ -15,6 +15,8 @@ export { RUN_DIR_GRACE_MS, RunDir, processAlive } from "./rundir.js"
 export { BACKGROUND_MAX_MS, SHELL_TOOLS, ShellSupplier, appendNote, backgroundShellID, exitCode, maskModelRequests, watchShells } from "./shell.js"
 export type { SessionHookHost, ShellCaller, ShellEvent, ShellEventSource, ShellSupplierOptions, Supply } from "./shell.js"
 export type { SecretRequest } from "./requests.js"
+export { ToolEnv } from "./toolenv.js"
+export type { ToolCommand, ToolEnvOptions, ToolStatus } from "./toolenv.js"
 export { HttpStatusError, McpClient, discoverAuth, refreshGrant, startBrowserSignIn } from "./mcpauth.js"
 export type { AuthServer, BrowserSignIn, BrowserSignInOptions, DiscoverOptions, Grant, McpCallResult, McpClientOptions, McpServerInfo, McpToolInfo, OAuthClient } from "./mcpauth.js"
 export { MAX_SECRET_BYTES, VAULT_FORMAT, Vault, fileKey, memoryKey, validName } from "./vault.js"
