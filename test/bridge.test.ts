@@ -5,7 +5,7 @@ import { PermissionBridge, guardDirectories, sessionRoots, type AssertInput, typ
 import { PolicyStore, type Effect } from "../src/policy.js"
 import { scratch } from "./helpers.js"
 
-/** Mirrors OpenCode 2.2.6 Permission.assert: configured denies first, then evaluate hooks, then prompt on ask. */
+/** Mirrors OpenCode's Permission.assert: configured denies first, then evaluate hooks, then prompt on ask. */
 function fakeHost(options: { configuredDeny?: (action: string) => boolean; base?: Effect; reply?: "approve" | "reject" } = {}) {
   const hooks: ((event: EvaluateEvent) => Promise<void> | void)[] = []
   const prompts: AssertInput[] = []

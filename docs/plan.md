@@ -3,7 +3,7 @@
 Status: all plugins below are built and released as 1.0.0 except SAP ByD (dropped). This document records the
 original plan and design decisions; each plugin's README describes what was built.
 
-Target: OpenCode V2 2.2.6+ on macOS and Linux, with Pixi as the only project tool.
+Target: OpenCode V2 (the current release, 2.4.2 as of 28 Nov 2026; no support for older releases) on macOS and Linux, with Pixi as the only project tool.
 No platform-specific services (no Keychain, libsecret, etc.). Runtime needs are
 Node built-ins (`node:crypto`, `node:fs`) and standard OpenSSH / sudo binaries.
 Every plugin's state can be exported and imported into another OpenCode install
@@ -89,7 +89,7 @@ pack     = { cmd = "node scripts/pack.mjs", depends-on = ["build"] }
 - Users run `pixi run --locked install` (snapshot install + a backed-up,
   comment-preserving edit of the global OpenCode config, same as the existing
   plugins, with `--rollback` / `--uninstall`).
-- Locked: `pixi.lock` + `npm-shrinkwrap.json`. Pinned `@opencode/plugin` 2.2.6,
+- Locked: `pixi.lock` + `npm-shrinkwrap.json`. Pinned `@opencode/plugin` (the current OpenCode release),
   plus a repo-local `@opencode/cli` for host smoke tests. Scratch and test data
   go in `.local/` (gitignored).
 - **How `secure-kit` is shared:** `secure-kit` is its own Pixi project.
@@ -179,7 +179,7 @@ command runs exactly as in plain OpenCode.
    tool (it carries session, agent and the exact command, and the host waits for
    it) checks the table: **allow** proceeds, **ask** shows the native pop-up,
    **deny** skips. The matching `shell.create.before` (same command string, ~1 ms
-   later; verified on 2.2.6) then adds the granted values to that one shell only.
+   later; verified on 2.4.2) then adds the granted values to that one shell only.
 3. **Never blocks**: a denied or declined value is simply not supplied; the
    command still runs, and a one-line note in its result says why.
 4. **Masking**: secret values are masked in the output of the plugin's own tools

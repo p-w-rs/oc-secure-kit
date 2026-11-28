@@ -2,7 +2,7 @@ import type { Redactor } from "./redact.js"
 import { processAlive, type RunDir } from "./rundir.js"
 
 /** Native tools that run shell commands. */
-export const SHELL_TOOLS = new Set(["shell", "bash"])
+export const SHELL_TOOLS = new Set(["shell"])
 const PENDING_MS = 10 * 60_000
 /** How long files of commands still running when the plugin unloads are kept. */
 const DISPOSE_GRACE_MS = 30 * 60_000
@@ -16,7 +16,7 @@ const SHELL_MENTION = /\bsh_[0-9A-Za-z]{20,}\b|\/opencode\/shell\//
 const SHELL_IDS = /\bsh_[0-9A-Za-z]{20,}\b/g
 /**
  * A host notice that brings a background command's output to the model as a message instead of a tool result
- * (OpenCode 2.2: `<shell id="sh_…">`, 2.4: `<background-result kind="shell" id="sh_…">`).
+ * (`<background-result kind="shell" id="sh_…">`).
  */
 const NOTICE = /<background-result\b|\bsh_[0-9A-Za-z]{20,}\b|\/opencode\/shell\//
 
@@ -105,20 +105,11 @@ function mapStrings<T>(value: T, change: (text: string) => string, depth = 0): T
 }
 const maskDeep = <T>(value: T, patterns: readonly RegExp[] | undefined): T => patterns?.length ? mapStrings(value, text => maskText(text, patterns)) : value
 
+/** A finished command's exit code from its tool result; undefined while it runs in the background. */
 export const exitCode = (result: unknown): number | undefined => {
   const output = result && typeof result === "object" ? (result as { output?: unknown }).output : undefined
-  const exit = output && typeof output === "object" ? (output as { exit?: unknown }).exit : undefined
-  return typeof exit === "number" ? exit : undefined
-}
-
-const resultText = (result: unknown): string => {
-  if (!result || typeof result !== "object") return ""
-  const { content, output } = result as { content?: unknown; output?: unknown }
-  const parts: string[] = []
-  if (typeof content === "string") parts.push(content)
-  else if (Array.isArray(content)) for (const part of content) if (part && typeof (part as { text?: unknown }).text === "string") parts.push((part as { text: string }).text)
-  if (output && typeof output === "object" && typeof (output as { output?: unknown }).output === "string") parts.push((output as { output: string }).output)
-  return parts.join("\n")
+  const code = output && typeof output === "object" ? (output as { exitCode?: unknown }).exitCode : undefined
+  return typeof code === "number" ? code : undefined
 }
 
 /**
@@ -129,8 +120,7 @@ export function backgroundShellID(result: unknown): string | undefined {
   if (exitCode(result) !== undefined) return undefined
   const output = result && typeof result === "object" ? (result as { output?: unknown }).output : undefined
   const id = output && typeof output === "object" ? (output as { shellID?: unknown }).shellID : undefined
-  if (typeof id === "string" && id) return id
-  return /moved to the background \(shell ID: ([\w-]+)\)/.exec(resultText(result))?.[1]
+  return typeof id === "string" && id ? id : undefined
 }
 
 export interface ShellSupplierOptions {

@@ -4,7 +4,7 @@ import { readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { basename } from "node:path"
 import { Redactor } from "../src/redact.js"
 import { RUN_DIR_GRACE_MS, RunDir } from "../src/rundir.js"
-import { BACKGROUND_MAX_MS, ShellSupplier, appendNote, backgroundShellID, maskModelRequests, watchShells } from "../src/shell.js"
+import { BACKGROUND_MAX_MS, ShellSupplier, appendNote, backgroundShellID, exitCode, maskModelRequests, watchShells } from "../src/shell.js"
 import { scratch } from "./helpers.js"
 
 const ctx = (id: string) => ({ tool: "shell", sessionID: "s", agent: "build", messageID: "m", id })
@@ -99,12 +99,12 @@ test("mask patterns and onDone: output masked synchronously, onDone awaited befo
   supplier.dispose()
 })
 
-// Result shapes as OpenCode 2.2.6 reports them (captured with a real host).
+// Result shapes as OpenCode 2.4.2 reports them (captured with a real host).
 const backgroundResult = (id: string) => ({
-  output: { shellID: id, truncated: false, output: `Command moved to the background (shell ID: ${id}).\nOutput is streaming to: /tmp/${id}.out` },
-  content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).` }],
+  output: { shellID: id, exitCode: null, outputPath: `/tmp/opencode/shell/${id}.out`, pid: 4321, wallTimeSeconds: 0.003, output: `Command moved to the background (shell ID: ${id}).\nPID: 4321\nOutput is streaming to: /tmp/opencode/shell/${id}.out` },
+  content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).\nPID: 4321\nOutput is streaming to: /tmp/opencode/shell/${id}.out` }, { type: "text", text: "You will be notified automatically when the command finishes." }],
 })
-const finishedResult = { output: { exit: 0, truncated: false, output: "ok\n", status: "completed" }, content: [{ type: "text", text: "ok\n" }] }
+const finishedResult = { output: { exitCode: 0, wallTimeSeconds: 0.05, output: "ok\n" }, content: [{ type: "text", text: "ok\n" }], metadata: { status: "completed", truncated: false, exit: 0 } }
 const created = (id: string, pid?: number) => ({ type: "shell.created", data: { info: { id, status: "running", command: "x", ...(pid && { pid }) } } })
 const exited = (id: string, exit = 0) => ({ type: "shell.exited", data: { id, exit, status: "exited" } })
 /** Resolves once the path is gone (timers may be mocked, so this waits on I/O turns). */
@@ -135,12 +135,14 @@ async function backgroundSupplier(order: string[] = []) {
   return { supplier, start, order }
 }
 
-test("backgroundShellID: the shell ID of a command moved to the background, nothing for a finished one", () => {
+test("backgroundShellID and exitCode: a command moved to the background has a shell ID and no exit code yet", () => {
   assert.equal(backgroundShellID(backgroundResult("sh_1")), "sh_1")
-  assert.equal(backgroundShellID({ content: "Command moved to the background (shell ID: sh_2).\nOutput is streaming to: x" }), "sh_2", "from the text when there is no structured field")
+  assert.equal(exitCode(backgroundResult("sh_1")), undefined)
   assert.equal(backgroundShellID(finishedResult), undefined)
-  assert.equal(backgroundShellID({ output: { truncated: false, timeout: true, output: "(no output)\n\nCommand exceeded timeout of 2000 ms." } }), undefined, "a killed command is finished")
+  assert.equal(exitCode(finishedResult), 0)
+  assert.equal(exitCode({ ...finishedResult, output: { ...finishedResult.output, exitCode: 255 } }), 255)
   assert.equal(backgroundShellID(undefined), undefined)
+  assert.equal(exitCode(undefined), undefined)
 })
 
 test("a command moved to the background keeps its files until its shell exits; onDone runs then", async t => {
@@ -281,26 +283,25 @@ const MINE = "sh_21fa2f66a001AQFe8Y0XVAg6PB"
 const NOT_MINE = "sh_21fa339ee001jTE0449LSgUUNR"
 const leaked = `${SECRET_VALUE} ${ISSUED_TOKEN}`
 
-test("maskMessages: background output reaches the model masked (OpenCode 2.2 and 2.4 notices); history and other text are untouched", async () => {
+test("maskMessages: background output reaches the model masked; history and other text are untouched", async () => {
   const { supplier, background } = await maskingSupplier("oc-mask-a")
   await background("bg", MINE)
-  const v22 = { role: "user", content: [{ type: "text", text: `<shell id="${MINE}" state="completed" command="echo $TOKEN; issue-token">\n${leaked}\n</shell>` }] }
-  const v24 = { id: "m2", role: "user", content: [{ type: "text", text: `<background-result kind="shell" id="${MINE}" state="completed" command="echo $TOKEN">\n${leaked}\n</background-result>` }], metadata: { kept: true } }
+  const notice = { id: "m2", role: "user", content: [{ type: "text", text: `<background-result kind="shell" id="${MINE}" state="completed" command="echo $TOKEN">\n${leaked}\n</background-result>` }], metadata: { kept: true } }
   const foreign = { role: "user", content: [{ type: "text", text: `<background-result kind="shell" id="${NOT_MINE}" state="completed" command="x">\n${leaked}\n</background-result>` }] }
   const words = { role: "user", content: [{ type: "text", text: `my own note: ${leaked}` }] }
   const reply = { role: "assistant", content: [{ type: "text", text: `${MINE} ${leaked}` }] }
-  const flat = { role: "user", content: `<shell id="${MINE}" state="completed" command="x">${leaked}</shell>` }
-  const messages: unknown[] = [v22, v24, foreign, words, reply, flat]
+  const flat = { role: "user", content: `<background-result kind="shell" id="${MINE}" state="completed" command="x">${leaked}</background-result>` }
+  const messages: unknown[] = [notice, foreign, words, reply, flat]
   const before = structuredClone(messages)
-  assert.equal(supplier.maskMessages(messages), 4)
+  assert.equal(supplier.maskMessages(messages), 3)
   const text = (message: unknown) => { const content = (message as { content: unknown }).content; return typeof content === "string" ? content : (content as { text: string }[])[0]!.text }
-  for (const index of [0, 1, 5]) assert.match(text(messages[index]), /\[REDACTED:env:TOKEN\]\s?\[REDACTED:token\]/, `notice ${index}`)
-  assert.match(text(messages[2]), new RegExp(`\\[REDACTED:env:TOKEN\\] ${ISSUED_TOKEN}`), "known secrets in any notice; issued-token patterns only for shells this plugin supplied")
-  assert.equal((messages[1] as { id: string; metadata: unknown }).id, "m2")
-  assert.deepEqual((messages[1] as { metadata: unknown }).metadata, { kept: true })
-  assert.equal(messages[3], words, "the user's own words are not a notice")
-  assert.equal(messages[4], reply, "assistant turns are left alone")
-  assert.deepEqual([v22, v24, foreign, words, reply, flat], before, "the original messages (stored history) are not changed")
+  for (const index of [0, 4]) assert.match(text(messages[index]), /\[REDACTED:env:TOKEN\]\s?\[REDACTED:token\]/, `notice ${index}`)
+  assert.match(text(messages[1]), new RegExp(`\\[REDACTED:env:TOKEN\\] ${ISSUED_TOKEN}`), "known secrets in any notice; issued-token patterns only for shells this plugin supplied")
+  assert.equal((messages[0] as { id: string; metadata: unknown }).id, "m2")
+  assert.deepEqual((messages[0] as { metadata: unknown }).metadata, { kept: true })
+  assert.equal(messages[2], words, "the user's own words are not a notice")
+  assert.equal(messages[3], reply, "assistant turns are left alone")
+  assert.deepEqual([notice, foreign, words, reply, flat], before, "the original messages (stored history) are not changed")
   assert.equal(supplier.maskMessages(messages), 0, "already masked")
 })
 
@@ -310,7 +311,7 @@ test("output of a background command read back later (its output file, or by she
   const read = { tool: "read", id: "r1", input: { path: `/home/u/.local/share/opencode/shell/abc123/${MINE}.out` }, status: "completed" as const, result: { content: [{ type: "text", text: leaked }] } }
   supplier.after(read)
   assert.deepEqual(read.result, { content: [{ type: "text", text: "[REDACTED:env:TOKEN] [REDACTED:token]" }] })
-  const tail = { tool: "shell", id: "t1", input: { command: "tail -n 20 ~/.local/share/opencode/shell/*/*.out" }, status: "completed" as const, result: { output: { exit: 0, output: leaked }, content: [{ type: "text", text: leaked }] } }
+  const tail = { tool: "shell", id: "t1", input: { command: "tail -n 20 ~/.local/share/opencode/shell/*/*.out" }, status: "completed" as const, result: { output: { exitCode: 0, wallTimeSeconds: 0.01, output: leaked }, content: [{ type: "text", text: leaked }] } }
   supplier.after(tail)
   assert.doesNotMatch(JSON.stringify(tail.result), /super-secret|tok_abc/, "the output folder without an ID: every recorded shell's patterns")
   const other = { tool: "read", id: "r2", input: { path: "/tmp/notes.txt" }, status: "completed" as const, result: { content: ISSUED_TOKEN } }
