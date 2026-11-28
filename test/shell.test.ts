@@ -354,3 +354,18 @@ test("maskModelRequests on a host without session hooks warns once and does noth
   assert.equal(warnings.length, 1)
   await registration.dispose()
 })
+
+test("read-back masking keeps binary data, and keeps a result it has nothing to mask in unchanged", async () => {
+  const { supplier, background } = await maskingSupplier("oc-mask-e")
+  await background("bg", MINE)
+  const bytes = new Uint8Array([1, 2, 3])
+  const clean = { tool: "read", id: "r10", input: { path: `/x/opencode/shell/y/${MINE}.out` }, status: "completed" as const, result: { content: [{ type: "file", data: bytes }, { type: "text", text: "nothing secret here" }] } }
+  const original = clean.result
+  supplier.after(clean)
+  assert.equal(clean.result, original, "nothing to mask: the very same result object")
+  const mixed = { tool: "read", id: "r11", input: { path: `/x/opencode/shell/y/${MINE}.out` }, status: "completed" as const, result: { content: [{ type: "file", data: bytes }, { type: "text", text: leaked }] } }
+  supplier.after(mixed)
+  const [file, text] = mixed.result.content as unknown as [{ data: unknown }, { text: string }]
+  assert.equal(file.data, bytes, "binary data is passed through, not rebuilt as a plain object")
+  assert.equal(text.text, "[REDACTED:env:TOKEN] [REDACTED:token]")
+})

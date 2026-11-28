@@ -82,13 +82,28 @@ const maskText = (text: string, patterns?: readonly RegExp[]) => {
   for (const pattern of patterns) result = result.replace(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`), "[REDACTED:token]")
   return result
 }
-function maskDeep<T>(value: T, patterns: readonly RegExp[] | undefined, depth = 0): T {
-  if (!patterns?.length) return value
-  if (typeof value === "string") return maskText(value, patterns) as T
+/**
+ * Applies `change` to every string inside plain objects and arrays. Only what changes is copied: a value with nothing
+ * to change is returned as is, and other objects (binary data, class instances) are passed through untouched.
+ */
+function mapStrings<T>(value: T, change: (text: string) => string, depth = 0): T {
+  if (typeof value === "string") return change(value) as T
   if (depth > 32 || value === null || typeof value !== "object") return value
-  if (Array.isArray(value)) return value.map(item => maskDeep(item, patterns, depth + 1)) as T
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, inner]) => [key, maskDeep(inner, patterns, depth + 1)])) as T
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined
+    value.forEach((item, index) => { const next = mapStrings(item, change, depth + 1); if (next !== item) (copy ??= [...value])[index] = next })
+    return (copy ?? value) as T
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  let copy: Record<string, unknown> | undefined
+  for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+    const next = mapStrings(inner, change, depth + 1)
+    if (next !== inner) (copy ??= { ...(value as Record<string, unknown>) })[key] = next
+  }
+  return (copy ?? value) as T
 }
+const maskDeep = <T>(value: T, patterns: readonly RegExp[] | undefined): T => patterns?.length ? mapStrings(value, text => maskText(text, patterns)) : value
 
 export const exitCode = (result: unknown): number | undefined => {
   const output = result && typeof result === "object" ? (result as { output?: unknown }).output : undefined
@@ -367,7 +382,8 @@ export class ShellSupplier {
       const input = textOf(event.input)
       if (!SHELL_MENTION.test(input)) return
       const masks = this.#masksFor(input)
-      if (event.status === "completed") event.result = maskDeep(this.options.redactor.redactDeep(event.result), masks)
+      // A native tool's result is replaced only where masking changed it.
+      if (event.status === "completed") event.result = mapStrings(event.result, text => maskText(this.options.redactor.redact(text), masks))
       else if (event.error instanceof Error) {
         const masked = maskText(this.options.redactor.redact(event.error.message), masks)
         if (masked !== event.error.message) try { event.error.message = masked } catch {}

@@ -145,7 +145,14 @@ function eventStream() {
     },
   }
 }
-const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+/** Retries an assertion until it holds (the table is written asynchronously, through a file lock) or time runs out. */
+async function eventually(check: () => Promise<void>, ms = 3000) {
+  const deadline = Date.now() + ms
+  for (;;) {
+    try { return await check() } catch (error) { if (Date.now() > deadline) throw error }
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
 
 test("'Allow always' on the native prompt sets the asking agent's cells to allow", async () => {
   const { policy, bridge } = await setup()
@@ -153,17 +160,21 @@ test("'Allow always' on the native prompt sets the asking agent's cells to allow
   const registration = bridge.followReplies(events.host)
   events.push({ type: "permission.asked", data: { id: "p1", sessionID: "root", action: "oc-test.use", resources: ["env:A", "env:B"], metadata: { agent: "build" } } })
   events.push({ type: "permission.replied", data: { sessionID: "root", requestID: "p1", reply: "always" } })
-  await settle()
-  for (const entity of ["env:A", "env:B"]) assert.deepEqual(await policy.resolve({ entity, capability: "use", agent: "build" }), { effect: "allow", source: "agent" })
+  await eventually(async () => {
+    for (const entity of ["env:A", "env:B"]) assert.deepEqual(await policy.resolve({ entity, capability: "use", agent: "build" }), { effect: "allow", source: "agent" })
+  })
   assert.equal((await policy.resolve({ entity: "env:A", capability: "use", agent: "plan" })).source, "default", "other agents unaffected")
 
   events.push({ type: "permission.asked", data: { id: "p2", sessionID: "root", action: "oc-test.sudo", resources: ["web"], metadata: { agent: "build" } } })
   events.push({ type: "permission.replied", data: { sessionID: "root", requestID: "p2", reply: "once" } })
   events.push({ type: "permission.asked", data: { id: "p3", sessionID: "root", action: "read", resources: ["x"] } })
   events.push({ type: "permission.replied", data: { sessionID: "root", requestID: "p3", reply: "always" } })
-  await settle()
+  // Replies are handled in order: once this last "always" is in the table, the ones before it were handled too.
+  events.push({ type: "permission.asked", data: { id: "p4", sessionID: "root", action: "oc-test.use", resources: ["env:Z"], metadata: { agent: "build" } } })
+  events.push({ type: "permission.replied", data: { sessionID: "root", requestID: "p4", reply: "always" } })
+  await eventually(async () => assert.equal((await policy.resolve({ entity: "env:Z", capability: "use", agent: "build" })).effect, "allow"))
   assert.equal((await policy.resolve({ entity: "web", capability: "sudo", agent: "build" })).source, "default", "once does not change the table")
-  assert.equal(Object.keys(policy.snapshot().entities).sort().join(), "env:A,env:B", "other plugins' and native prompts are ignored")
+  assert.equal(Object.keys(policy.snapshot().entities).sort().join(), "env:A,env:B,env:Z", "other plugins' and native prompts are ignored")
   await registration.dispose()
 })
 
