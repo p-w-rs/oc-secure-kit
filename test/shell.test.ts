@@ -3,8 +3,8 @@ import assert from "node:assert/strict"
 import { readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { basename } from "node:path"
 import { Redactor } from "../src/redact.js"
-import { RunDir } from "../src/rundir.js"
-import { ShellSupplier, appendNote } from "../src/shell.js"
+import { RUN_DIR_GRACE_MS, RunDir } from "../src/rundir.js"
+import { BACKGROUND_MAX_MS, ShellSupplier, appendNote, backgroundShellID, maskModelRequests, watchShells } from "../src/shell.js"
 import { scratch } from "./helpers.js"
 
 const ctx = (id: string) => ({ tool: "shell", sessionID: "s", agent: "build", messageID: "m", id })
@@ -97,4 +97,260 @@ test("mask patterns and onDone: output masked synchronously, onDone awaited befo
   await pending
   assert.deepEqual(order, ["done:completed"])
   supplier.dispose()
+})
+
+// Result shapes as OpenCode 2.2.6 reports them (captured with a real host).
+const backgroundResult = (id: string) => ({
+  output: { shellID: id, truncated: false, output: `Command moved to the background (shell ID: ${id}).\nOutput is streaming to: /tmp/${id}.out` },
+  content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).` }],
+})
+const finishedResult = { output: { exit: 0, truncated: false, output: "ok\n", status: "completed" }, content: [{ type: "text", text: "ok\n" }] }
+const created = (id: string, pid?: number) => ({ type: "shell.created", data: { info: { id, status: "running", command: "x", ...(pid && { pid }) } } })
+const exited = (id: string, exit = 0) => ({ type: "shell.exited", data: { id, exit, status: "exited" } })
+/** Resolves once the path is gone (timers may be mocked, so this waits on I/O turns). */
+async function gone(path: string) {
+  for (let turn = 0; turn < 2000; turn++) {
+    try { await stat(path) } catch { return }
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.fail(`${path} was not removed`)
+}
+
+async function backgroundSupplier(order: string[] = []) {
+  const base = await scratch()
+  const runs: RunDir[] = []
+  const supplier = new ShellSupplier({
+    plugin: "oc-test", redactor: new Redactor(), warn: () => {},
+    prepare: async () => {
+      const run = await RunDir.create(base); runs.push(run); await run.write("ssh_config", "Host box\n")
+      return { env: { CFG: run.file("ssh_config") }, notes: [], secrets: false, runDir: run, onDone: status => { order.push(status) } }
+    },
+  })
+  const start = async (call: string, result: unknown) => {
+    await supplier.before({ ...ctx(call), input: { command: `ssh -F "$CFG" box ${call}` } })
+    supplier.create({ command: `ssh -F "$CFG" box ${call}`, env: {} })
+    await supplier.after({ tool: "shell", id: call, input: { command: `ssh -F "$CFG" box ${call}` }, status: "completed", result })
+    return runs.at(-1)!
+  }
+  return { supplier, start, order }
+}
+
+test("backgroundShellID: the shell ID of a command moved to the background, nothing for a finished one", () => {
+  assert.equal(backgroundShellID(backgroundResult("sh_1")), "sh_1")
+  assert.equal(backgroundShellID({ content: "Command moved to the background (shell ID: sh_2).\nOutput is streaming to: x" }), "sh_2", "from the text when there is no structured field")
+  assert.equal(backgroundShellID(finishedResult), undefined)
+  assert.equal(backgroundShellID({ output: { truncated: false, timeout: true, output: "(no output)\n\nCommand exceeded timeout of 2000 ms." } }), undefined, "a killed command is finished")
+  assert.equal(backgroundShellID(undefined), undefined)
+})
+
+test("a command moved to the background keeps its files until its shell exits; onDone runs then", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] })
+  const { supplier, start, order } = await backgroundSupplier()
+  const run = await start("bg", backgroundResult("sh_bg"))
+  supplier.event(created("sh_bg"))
+  t.mock.timers.tick(10 * 60_000)
+  assert.ok((await stat(run.file("ssh_config"))).isFile(), "still there long after the tool call returned")
+  assert.deepEqual(order, [], "onDone waits for the real end")
+  supplier.event(exited("sh_bg", 0))
+  assert.deepEqual(order, ["completed"])
+  await new Promise(resolve => setImmediate(resolve)) // onDone is awaited before the removal is scheduled
+  t.mock.timers.tick(RUN_DIR_GRACE_MS)
+  await gone(run.path)
+})
+
+test("a finished command is cleaned up as before; a background one that exited before its result is too", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] })
+  const { supplier, start, order } = await backgroundSupplier()
+  const quick = await start("fg", finishedResult)
+  assert.deepEqual(order, ["completed"])
+  supplier.event(created("sh_fast")); supplier.event(exited("sh_fast", 3))
+  const fast = await start("fast", backgroundResult("sh_fast"))
+  assert.deepEqual(order, ["completed", "error"], "the early exit (code 3) is remembered")
+  t.mock.timers.tick(RUN_DIR_GRACE_MS)
+  for (const run of [quick, fast]) await gone(run.path)
+})
+
+test("background files survive a plugin reload and are released by the reloaded plugin's events", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] })
+  const first = await backgroundSupplier()
+  const run = await first.start("reload", backgroundResult("sh_reload"))
+  first.supplier.dispose()
+  t.mock.timers.tick(60 * 60_000)
+  assert.ok((await stat(run.file("ssh_config"))).isFile(), "kept across the reload")
+  const second = await backgroundSupplier()
+  second.supplier.event(exited("sh_reload"))
+  assert.deepEqual(first.order, ["completed"], "the original supply's onDone ran")
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(RUN_DIR_GRACE_MS)
+  await gone(run.path)
+})
+
+test("without events: a dead process releases the files at the next check, and nothing outlives 24 h", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] })
+  const { supplier, start, order } = await backgroundSupplier()
+  await start("dead", backgroundResult("sh_dead"))
+  supplier.event(created("sh_dead", 2147483646))
+  await start("live", backgroundResult("sh_live"))
+  supplier.event(created("sh_live", process.pid))
+  await start("nopid", backgroundResult("sh_nopid"))
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(order, ["error"], "only the shell whose process is gone (exit unknown)")
+  t.mock.timers.tick(BACKGROUND_MAX_MS)
+  assert.deepEqual(order, ["error", "error", "error"], "the cap releases the rest")
+})
+
+test("watchShells feeds shell events to the supplier, reconnects when the stream ends, and stops on dispose", async t => {
+  const { supplier, start, order } = await backgroundSupplier()
+  await start("watched", backgroundResult("sh_watched"))
+  await start("later", backgroundResult("sh_later"))
+  const subscriptions: string[][] = []
+  const events = {
+    async *subscribe(options: { types: string[]; signal: AbortSignal }) {
+      subscriptions.push(options.types)
+      if (subscriptions.length === 1) { yield created("sh_watched"); yield exited("sh_watched"); return }
+      if (subscriptions.length === 2) throw new Error("server restarting")
+      yield exited("sh_later", 1)
+      await new Promise(resolve => options.signal.addEventListener("abort", resolve))
+    },
+  }
+  const warnings: string[] = []
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const watch = watchShells(events, supplier, message => warnings.push(message))
+  const turns = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)) }
+  await turns()
+  assert.deepEqual(subscriptions[0], ["shell.created", "shell.exited", "shell.deleted"])
+  assert.deepEqual(order, ["completed"])
+  t.mock.timers.tick(1000); await turns()
+  assert.equal(subscriptions.length, 2)
+  assert.equal(warnings.length, 1, "an error is reported once")
+  t.mock.timers.tick(1000); await turns()
+  assert.deepEqual(order, ["completed", "error"], "events after reconnecting still release files")
+  watch.dispose(); await turns()
+  t.mock.timers.tick(5000); await turns()
+  assert.equal(subscriptions.length, 3, "no reconnect after dispose")
+  assert.equal(warnings.length, 1)
+})
+
+test("each plugin keeps and releases its own files for a shell it supplied, even when another plugin supplied it too", async () => {
+  const base = await scratch()
+  const order: string[] = []
+  const make = (plugin: string) => new ShellSupplier({
+    plugin, redactor: new Redactor(), warn: () => {},
+    prepare: async () => ({ env: { [plugin.toUpperCase().replace(/-/g, "_")]: "1" }, notes: [], secrets: false, runDir: await RunDir.create(base), onDone: status => { order.push(`${plugin}:${status}`) } }),
+  })
+  const a = make("oc-share-a"), b = make("oc-share-b")
+  const command = "ssh -F cfg box && git push"
+  for (const supplier of [a, b]) await supplier.before({ ...ctx("shared"), input: { command } })
+  const env: Record<string, string | undefined> = {}
+  for (const supplier of [a, b]) supplier.create({ command, env })
+  for (const supplier of [a, b]) await supplier.after({ tool: "shell", id: "shared", input: { command }, status: "completed", result: backgroundResult("sh_shared") })
+  a.event(exited("sh_shared"))
+  assert.deepEqual(order, ["oc-share-a:completed"], "one plugin's event releases only its own files")
+  b.event(exited("sh_shared"))
+  assert.deepEqual(order, ["oc-share-a:completed", "oc-share-b:completed"])
+})
+
+test("a freshly loaded copy of this module releases files kept by the previous copy (plugin update or reload)", async () => {
+  const fresh = await import(`../src/shell.js?fresh=${Date.now()}`) as typeof import("../src/shell.js")
+  assert.notEqual(fresh.ShellSupplier, ShellSupplier, "really a second module instance")
+  const { start, order } = await backgroundSupplier()
+  await start("old-copy", backgroundResult("sh_old_copy"))
+  const reloaded = new fresh.ShellSupplier({ plugin: "oc-test", redactor: new Redactor(), warn: () => {}, prepare: async () => undefined })
+  reloaded.event(exited("sh_old_copy"))
+  assert.deepEqual(order, ["completed"])
+})
+
+// Background output comes back to the model as a message, not a tool result (formats captured from real hosts).
+const SECRET_VALUE = "super-secret-value-123"
+const ISSUED_TOKEN = "tok_abcdef1234567890"
+async function maskingSupplier(plugin: string) {
+  const redactor = new Redactor(); redactor.set("env:TOKEN", SECRET_VALUE)
+  const base = await scratch()
+  const supplier = new ShellSupplier({
+    plugin, redactor, warn: () => {},
+    prepare: async command => command.includes("$TOKEN") ? { env: { TOKEN: SECRET_VALUE }, notes: [], secrets: true, mask: [/tok_[a-z0-9]{12,}/], runDir: await RunDir.create(base) } : undefined,
+  })
+  const background = async (call: string, shellID: string) => {
+    await supplier.before({ ...ctx(call), input: { command: "echo $TOKEN; issue-token", background: true } })
+    supplier.create({ command: "echo $TOKEN; issue-token", env: {} })
+    await supplier.after({ tool: "shell", id: call, input: { command: "echo $TOKEN; issue-token" }, status: "completed", result: backgroundResult(shellID) })
+  }
+  return { supplier, background }
+}
+const MINE = "sh_21fa2f66a001AQFe8Y0XVAg6PB"
+const NOT_MINE = "sh_21fa339ee001jTE0449LSgUUNR"
+const leaked = `${SECRET_VALUE} ${ISSUED_TOKEN}`
+
+test("maskMessages: background output reaches the model masked (OpenCode 2.2 and 2.4 notices); history and other text are untouched", async () => {
+  const { supplier, background } = await maskingSupplier("oc-mask-a")
+  await background("bg", MINE)
+  const v22 = { role: "user", content: [{ type: "text", text: `<shell id="${MINE}" state="completed" command="echo $TOKEN; issue-token">\n${leaked}\n</shell>` }] }
+  const v24 = { id: "m2", role: "user", content: [{ type: "text", text: `<background-result kind="shell" id="${MINE}" state="completed" command="echo $TOKEN">\n${leaked}\n</background-result>` }], metadata: { kept: true } }
+  const foreign = { role: "user", content: [{ type: "text", text: `<background-result kind="shell" id="${NOT_MINE}" state="completed" command="x">\n${leaked}\n</background-result>` }] }
+  const words = { role: "user", content: [{ type: "text", text: `my own note: ${leaked}` }] }
+  const reply = { role: "assistant", content: [{ type: "text", text: `${MINE} ${leaked}` }] }
+  const flat = { role: "user", content: `<shell id="${MINE}" state="completed" command="x">${leaked}</shell>` }
+  const messages: unknown[] = [v22, v24, foreign, words, reply, flat]
+  const before = structuredClone(messages)
+  assert.equal(supplier.maskMessages(messages), 4)
+  const text = (message: unknown) => { const content = (message as { content: unknown }).content; return typeof content === "string" ? content : (content as { text: string }[])[0]!.text }
+  for (const index of [0, 1, 5]) assert.match(text(messages[index]), /\[REDACTED:env:TOKEN\]\s?\[REDACTED:token\]/, `notice ${index}`)
+  assert.match(text(messages[2]), new RegExp(`\\[REDACTED:env:TOKEN\\] ${ISSUED_TOKEN}`), "known secrets in any notice; issued-token patterns only for shells this plugin supplied")
+  assert.equal((messages[1] as { id: string; metadata: unknown }).id, "m2")
+  assert.deepEqual((messages[1] as { metadata: unknown }).metadata, { kept: true })
+  assert.equal(messages[3], words, "the user's own words are not a notice")
+  assert.equal(messages[4], reply, "assistant turns are left alone")
+  assert.deepEqual([v22, v24, foreign, words, reply, flat], before, "the original messages (stored history) are not changed")
+  assert.equal(supplier.maskMessages(messages), 0, "already masked")
+})
+
+test("output of a background command read back later (its output file, or by shell ID) is masked for any tool", async () => {
+  const { supplier, background } = await maskingSupplier("oc-mask-b")
+  await background("bg", MINE)
+  const read = { tool: "read", id: "r1", input: { path: `/home/u/.local/share/opencode/shell/abc123/${MINE}.out` }, status: "completed" as const, result: { content: [{ type: "text", text: leaked }] } }
+  supplier.after(read)
+  assert.deepEqual(read.result, { content: [{ type: "text", text: "[REDACTED:env:TOKEN] [REDACTED:token]" }] })
+  const tail = { tool: "shell", id: "t1", input: { command: "tail -n 20 ~/.local/share/opencode/shell/*/*.out" }, status: "completed" as const, result: { output: { exit: 0, output: leaked }, content: [{ type: "text", text: leaked }] } }
+  supplier.after(tail)
+  assert.doesNotMatch(JSON.stringify(tail.result), /super-secret|tok_abc/, "the output folder without an ID: every recorded shell's patterns")
+  const other = { tool: "read", id: "r2", input: { path: "/tmp/notes.txt" }, status: "completed" as const, result: { content: ISSUED_TOKEN } }
+  supplier.after(other)
+  assert.deepEqual(other.result, { content: ISSUED_TOKEN }, "files that are not background output are untouched")
+  const failed = { tool: "read", id: "r3", input: { path: `/x/opencode/shell/y/${MINE}.out` }, status: "error" as const, error: new Error(`cannot show ${SECRET_VALUE}`) }
+  supplier.after(failed)
+  assert.equal(failed.error.message, "cannot show [REDACTED:env:TOKEN]")
+})
+
+test("maskModelRequests masks every kind of model request, skips a hook the host refuses, and disposes", async () => {
+  const { supplier, background } = await maskingSupplier("oc-mask-c")
+  await background("bg", MINE)
+  const hooks = new Map<string, (event: { messages?: unknown }) => Promise<void> | void>()
+  const disposed: string[] = []
+  const session = {
+    hook: async (name: string, callback: (event: { messages?: unknown }) => Promise<void> | void) => {
+      if (name === "title") throw new Error("unknown hook title")
+      hooks.set(name, callback)
+      return { dispose: async () => { disposed.push(name) } }
+    },
+  }
+  const warnings: string[] = []
+  const registration = await maskModelRequests(session, supplier, message => warnings.push(message))
+  assert.deepEqual([...hooks.keys()], ["context", "compaction", "generate"])
+  assert.equal(warnings.length, 1)
+  for (const name of hooks.keys()) {
+    const event = { messages: [{ role: "user", content: [{ type: "text", text: `<background-result kind="shell" id="${MINE}">${leaked}</background-result>` }] }] }
+    await hooks.get(name)!(event)
+    assert.doesNotMatch(JSON.stringify(event.messages), /super-secret|tok_abc/, name)
+  }
+  await hooks.get("context")!({})
+  await registration.dispose()
+  assert.deepEqual(disposed.sort(), ["compaction", "context", "generate"])
+})
+
+test("maskModelRequests on a host without session hooks warns once and does nothing", async () => {
+  const { supplier } = await maskingSupplier("oc-mask-d")
+  const warnings: string[] = []
+  const registration = await maskModelRequests({} as never, supplier, message => warnings.push(message))
+  assert.equal(warnings.length, 1)
+  await registration.dispose()
 })

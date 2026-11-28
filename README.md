@@ -21,7 +21,7 @@ Then in a plugin: `pixi run vendor-kit ../oc-secure-kit/.local/pack/oc-secure-ki
 | `redact` | `Redactor` + `installRedaction`: masks secrets in tool results (URL/JSON/hex encodings, base64 at any alignment). Scoped to the plugin's own tools by default; `"all"` (native tools too) is opt-in. Never throws. |
 | `bundle` | `encryptBundle`/`decryptBundle`: portable export files (scrypt + AES-256-GCM, authenticated header, bounded KDF cost, version migrations). `inspectBundle` reads the header without a passphrase; `diffRecords` builds import previews. |
 | `requests` | `SecretRequests`: the agent asks for a secret; the user enters it in the GUI. Stores no secret material. |
-| `shell` | `ShellSupplier`: supplies values (env, a per-command run dir) to the agent's native shell commands that reference them, masks their output (redactor plus extra patterns), appends notes, and runs an `onDone` hook. `RunDir`: private per-command directories with a grace-period sweep. |
+| `shell` | `ShellSupplier`: supplies values (env, a per-command run dir) to the agent's native shell commands that reference them, masks their output (redactor plus extra patterns), appends notes, and runs an `onDone` hook when the command ends. A command moved to the background (asked for, or past its timeout) keeps its run dir until it exits: register `watchShells(ctx.event, supplier, warn)` with the plugin's registrations so the supplier follows the server's shell events (it reconnects; without events a 24 h cap applies), and `maskModelRequests(ctx.session, supplier, warn)` so its output, which comes back as a message, is masked on the way to the model. Register `after` for every tool (it also masks a background command's output read back later). `RunDir`: private per-command directories with a grace-period sweep. |
 | `mcpauth` | Browser sign-in to remote MCP servers (protected-resource and authorization-server metadata, dynamic client registration as a public client, PKCE, loopback callback, resource indicators, refresh) and `McpClient`, a minimal Streamable-HTTP MCP client (sessions, 401 retry, expired-session renewal). |
 
 All files live in the plugin's data directory (`pluginDataDir`: `$XDG_DATA_HOME/<plugin>`,
@@ -37,6 +37,11 @@ boundary against code running as the same OS user:
   file tools, and only for paths inside the directory.
 - Redaction catches known encodings only. A deliberate transformation (reversing,
   splitting, other encodings) gets through.
+- Output of a command moved to the background reaches the model as a message
+  from OpenCode, not as a tool result. `maskModelRequests` masks the plugin's
+  known secrets there (and tokens the command printed, for commands this plugin
+  process supplied) in each outgoing model request; OpenCode's stored history
+  and the command's output file keep the raw text.
 - "GUI only" for permission edits and export/import is enforced by not exposing
   those operations as agent tools. A same-user process could still call the
   local server directly.

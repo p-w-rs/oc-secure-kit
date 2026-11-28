@@ -10,9 +10,11 @@ const STALE_MS = 15 * 60_000
 const LIVE_OWNER_MS = 7 * 24 * 60 * 60_000
 const OWNER = ".owner"
 
-const alive = (pid: number) => {
+/** Whether a process exists (a process of another user counts). */
+export const processAlive = (pid: number) => {
   try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM" }
 }
+const alive = processAlive
 
 /** A private directory of files for one shell command (configs, keys, helper scripts). Removed afterwards. */
 export class RunDir {
