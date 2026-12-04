@@ -25,6 +25,22 @@ Then in a plugin: `pixi run vendor-kit ../oc-secure-kit/.local/pack/oc-secure-ki
 | `shell` | `ShellSupplier`: supplies values (env, folders put first on PATH through `Supply.path`, a per-command run dir) to the agent's native shell commands that reference them, masks their output (redactor plus extra patterns), appends notes, and runs an `onDone` hook when the command ends. A command moved to the background (asked for, or past its timeout) keeps its run dir until it exits: register `watchShells(ctx.event, supplier, warn)` with the plugin's registrations so the supplier follows the server's shell events (it reconnects; without events a 24 h cap applies), and `maskModelRequests(ctx.session, supplier, warn)` so its output, which comes back as a message, is masked on the way to the model. Register `after` for every tool (it also masks a background command's output read back later). `RunDir`: private per-command directories with a grace-period sweep. |
 | `mcpauth` | Browser sign-in to remote MCP servers (protected-resource and authorization-server metadata, dynamic client registration as a public client, PKCE, loopback callback, resource indicators, refresh) and `McpClient`, a minimal Streamable-HTTP MCP client (sessions, 401 retry, expired-session renewal). |
 
+## The OpenCode TUI view (`tui/admin.tsx`)
+
+One Solid file that gives a plugin the same view in the OpenCode TUI as its Settings page in
+OpenCode Desktop: a slash command opens a menu of its accounts or machines and what each can do
+(browser sign-in with the code and link, a token, key or secret typed into a masked field,
+refresh, sign out, default, the permission table, removal), what agents are waiting for (also
+announced by a toast), and export and import of the encrypted bundle. Forms come from the
+plugin's RPC JSON Schemas; every call goes through the plugin's existing RPC (`<plugin>.admin`), so
+the server part and the desktop GUI are unchanged.
+
+It is not part of the packed library: `pixi run sync-tui` copies it into every plugin next to
+this folder that has a `plugin/tui.tsx` (as `plugin/tui-admin.tsx`, marked as generated), and
+`pixi run sync-tui-check` fails when a copy differs. A plugin describes itself in
+`plugin/tui.tsx` (`define`, `accountItems`, `newAccountItem`, `settingItems`) and exports it as
+`./tui` in its package.json.
+
 All files live in the plugin's data directory (`pluginDataDir`: `$XDG_DATA_HOME/<plugin>`,
 default `~/.local/share/<plugin>`), created with mode 0700/0600.
 
