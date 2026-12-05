@@ -3,7 +3,7 @@
 Status: all plugins below are built and released as 1.0.0 except SAP ByD (dropped). This document records the
 original plan and design decisions; each plugin's README describes what was built.
 
-Target: OpenCode V2 (the current release, 2.4.3 as of 30 Nov 2026; no support for older releases) on macOS and Linux, with Pixi as the only project tool.
+Target: OpenCode V2 (the current release, 2.4.5 as of 5 Dec 2026; no support for older releases) on macOS and Linux, with Pixi as the only project tool.
 No platform-specific services (no Keychain, libsecret, etc.). Runtime needs are
 Node built-ins (`node:crypto`, `node:fs`) and standard OpenSSH / sudo binaries.
 Every plugin's state can be exported and imported into another OpenCode install
@@ -179,7 +179,7 @@ command runs exactly as in plain OpenCode.
    tool (it carries session, agent and the exact command, and the host waits for
    it) checks the table: **allow** proceeds, **ask** shows the native pop-up,
    **deny** skips. The matching `shell.create.before` (same command string, ~1 ms
-   later; verified on 2.4.2 and 2.4.3) then adds the granted values to that one shell only.
+   later; verified on 2.4.2, 2.4.3 and 2.4.5) then adds the granted values to that one shell only.
 3. **Never blocks**: a denied or declined value is simply not supplied; the
    command still runs, and a one-line note in its result says why.
 4. **Masking**: secret values are masked in the output of the plugin's own tools
