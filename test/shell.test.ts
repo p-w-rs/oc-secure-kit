@@ -120,7 +120,7 @@ test("mask patterns and onDone: output masked synchronously, onDone awaited befo
   supplier.dispose()
 })
 
-// Result shapes as OpenCode 2.4.5 reports them (captured with a real host; before 2.4.4 fullOutputPath was outputPath).
+// Result shapes as OpenCode 2.5.1 reports them (unchanged since 2.4.4; before 2.4.4 fullOutputPath was outputPath).
 const backgroundResult = (id: string) => ({
   output: { shellID: id, exitCode: null, fullOutputPath: `/tmp/opencode/shell/${id}.out`, pid: 4321, wallTimeSeconds: 0.003, output: `Command moved to the background (shell ID: ${id}).\nPID: 4321\nOutput is streaming to: /tmp/opencode/shell/${id}.out` },
   content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).\nPID: 4321\nOutput is streaming to: /tmp/opencode/shell/${id}.out` }, { type: "text", text: "You will be notified automatically when the command finishes." }],
