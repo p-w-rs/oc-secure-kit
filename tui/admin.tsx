@@ -74,7 +74,10 @@ export interface Options<State extends Json> {
   readonly bundle?: boolean
 }
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^.*?Error: /, "")
+// The client rejects a failed call with a plain { type, message } object, not an Error.
+const message = (error: unknown) => (error instanceof Error ? error.message
+  : error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string" ? (error as { message: string }).message
+  : String(error)).replace(/^.*?Error: /, "")
 const SECRET_FIELDS = /^(token|key|secret|password|passphrase|value)$/i
 
 /** Opens a link in the browser of this computer. */
