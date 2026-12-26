@@ -1,6 +1,6 @@
 [workspace]
 name = "secure-kit"
-version = "1.4.2"
+version = "1.5.0"
 description = "Shared secret vault, policy, redaction and bundle primitives for oc-* OpenCode plugins"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "osx-64", "linux-64", "linux-aarch64"]
@@ -18,3 +18,5 @@ pack = { cmd = "node scripts/pack.mjs", depends-on = ["build", "test"] }
 # The OpenCode TUI view (tui/admin.tsx) into every plugin next to this folder that has a plugin/tui.tsx
 sync-tui = "node scripts/sync-tui.mjs"
 sync-tui-check = "node scripts/sync-tui.mjs --check"
+sync-gui = "node scripts/sync-gui.mjs"
+sync-gui-check = "node scripts/sync-gui.mjs --check"

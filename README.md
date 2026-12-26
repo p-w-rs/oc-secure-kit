@@ -41,6 +41,20 @@ this folder that has a `plugin/tui.tsx` (as `plugin/tui-admin.tsx`, marked as ge
 `plugin/tui.tsx` (`define`, `accountItems`, `newAccountItem`, `settingItems`) and exports it as
 `./tui` in its package.json.
 
+## Settings › Accounts in OpenCode Desktop (`gui/accounts.ts`)
+
+One page in OpenCode Desktop 2.6 (GUI plugin contract 1.22) shared by the account plugins: a tab per
+service with its accounts (or machines and env vars), sign-in, tokens and secrets typed into masked
+dialogs, the default account, the allow/ask/deny table folded under "Who may do what", what agents are
+waiting for, and export and import (the server writes the bundle into Downloads and reads the file you
+pick). Each plugin's `gui/init.ts` calls `setupAccounts(ctx, { service, rpcId, title, icon })`; the
+plugin with the newest copy draws the page, and every call goes through that plugin's RPC
+(`<plugin>.admin`). What differs per service lives in `SERVICES` in the same file.
+
+It is not part of the packed library: `pixi run sync-gui` copies it into every plugin next to this
+folder whose `gui/init.ts` imports it (as `gui/accounts.ts`, marked as generated), and
+`pixi run sync-gui-check` fails when a copy differs. Bump `ACCOUNTS_KIT` with every change.
+
 All files live in the plugin's data directory (`pluginDataDir`: `$XDG_DATA_HOME/<plugin>`,
 default `~/.local/share/<plugin>`), created with mode 0700/0600.
 
