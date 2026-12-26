@@ -527,7 +527,7 @@ export function accountItems(account: Json, spec: {
 /** One line about an account: who it is, signed in or not, default, an error. */
 export function accountSummary(account: Json, ...more: (string | undefined | false)[]): string {
   const who = account.login ?? account.who ?? account.user ?? account.name ?? account.email
-  const signedIn = account.signedIn ?? !!account.login
+  const signedIn = !!(account.signedIn ?? account.login ?? account.who)
   return [
     who ? `${who}` : undefined,
     account.signIn?.status === "waiting" ? "signing in…" : signedIn ? "signed in" : "not signed in",
