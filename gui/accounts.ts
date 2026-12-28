@@ -7,7 +7,7 @@
 import ui from "@opencode/ui"
 
 /** Bump when this file changes, so the newest copy draws the page. */
-export const ACCOUNTS_KIT = 1
+export const ACCOUNTS_KIT = 2
 const REGISTRY = "oc-accounts"
 const POLL_S = 3
 const SIGNIN_POLL_S = 1.5
@@ -387,7 +387,7 @@ async function azureSecret(id: string, h: Helpers) {
 const GOOGLE_CLIENT_ID = /^[0-9]{3,30}-[a-z0-9_]{8,64}\.apps\.googleusercontent\.com$/
 const GOOGLE: ServiceSpec = {
   intro: "Google Drive, Docs, Sheets and Slides with your own OAuth client. You own sign-ins and permissions.",
-  removes: "Revokes this plugin's access at Google and deletes the stored client secret, sign-in and permission settings. No files change.",
+  removes: "Revokes this plugin's access at Google and deletes the stored client secret, sign-in and permission settings. No files change; the key of encrypted backups is kept.",
   summary: a => [a.who || a.whoEmail ? `signed in as ${a.who ?? ""}${a.whoEmail ? ` <${a.whoEmail}>` : ""}` : a.signedIn ? "signed in" : "not signed in",
     a.preset === "read" ? "read only" : a.preset === "custom" ? "custom access" : "read and write",
     a.storage?.usage !== undefined ? `${gb(a.storage.usage)}${a.storage.limit ? ` of ${gb(a.storage.limit)}` : ""} used` : undefined, a.label].filter(Boolean).join(" · "),
@@ -396,6 +396,8 @@ const GOOGLE: ServiceSpec = {
     return [
       ...(a.clientSecret !== "set" ? [{ text: "Enter client secret", icon: "lock" as IconName, variant: "contrast" as const, run: () => googleSecret(a.id, a.clientId, h) }] : []),
       ...(ready ? [{ text: a.signedIn ? "Sign in again" : "Sign in", variant: (a.signedIn ? "ghost" : "contrast") as Action["variant"], run: () => startSignIn(a.id, h) }] : []),
+      ...(a.backupKey === "set" || a.backupKey === "not copied" ? [{ text: "Copy backup key", icon: "lock" as IconName, variant: (a.backupKey === "set" ? "ghost" : "contrast") as Action["variant"], run: () => googleCopyKey(a.id, h) }] : []),
+      ...(a.backupKey === "unset" && a.signedIn ? [{ text: "Enter backup key", icon: "lock" as IconName, run: () => googleEnterKey(a.id, h) }] : []),
       ...signedInActions(a, h),
     ]
   },
@@ -405,6 +407,7 @@ const GOOGLE: ServiceSpec = {
       ...pageSignIn(a, h, "Google", `Sign in to Google${a.email ? ` as ${a.email}` : ""} in your browser on this computer and allow access. Only the account that created the OAuth client can sign in.`, false),
       ...errorLine(a, "Google"),
       ...(missing.length ? [note(`Not granted at sign-in: ${missing.map(scope => scope.replace("https://www.googleapis.com/auth/", "")).join(", ")}. Those features fail until you sign in again and allow them.`, "status-warning")] : []),
+      ...(a.backupKey === "not copied" ? [note("Save a copy of the backup key in your password manager. It exists only on this computer; if it is lost, the encrypted backups cannot be opened.", "status-warning")] : []),
       ui.row({ gap: 8, align: "center", wrap: true }, [
         note("Access"),
         ui.select({ w: 260, value: a.preset ?? "full", options: [{ value: "full", label: "Read and write: Drive, Docs, Sheets, Slides" }, { value: "read", label: "Read only" }, ...(a.preset === "custom" ? [{ value: "custom", label: "Custom" }] : [])],
@@ -413,8 +416,8 @@ const GOOGLE: ServiceSpec = {
       ]),
     ]
   },
-  labels: { read: "read", write: "change (create, edit, move, trash)", share: "share (who has access)", delete: "delete permanently", ...ACCOUNT_LABELS },
-  groups: { Files: ["read", "write", "share", "delete"], Account: ["manage", "remove"] },
+  labels: { read: "read", write: "change (create, edit, move, trash)", share: "share (who has access)", delete: "delete permanently", overwrite: "restore over local files", ...ACCOUNT_LABELS },
+  groups: { Files: ["read", "write", "share", "delete", "overwrite"], Account: ["manage", "remove"] },
   defaultable: true,
   settings: state => {
     const links = state.links as { personalMode: string; apis: { title: string; url: string }[] } | undefined
@@ -440,6 +443,15 @@ const GOOGLE: ServiceSpec = {
   provide: (request, h) => googleSecret(request.entity, undefined, h),
 }
 let openUrl: (url: string) => void = () => {}
+async function googleCopyKey(id: string, h: Helpers) {
+  if (!await h.confirm("Copy the backup key", "The key goes to the clipboard. Save it in your password manager: with it and access to the Drive, anyone can read the encrypted backups, and without it nobody can.", "Copy")) return
+  const shown = await h.call<{ key: string }>("copyBackupKey", { id }, "Backup key copied")
+  if (shown?.key) h.copy(shown.key)
+}
+async function googleEnterKey(id: string, h: Helpers) {
+  const secret = await h.prompt(`Backup key for ${id}`, "The key you saved when the encrypted backups were made. It is checked against the backups in this Drive, then stored encrypted; agents never see it.", { secret: true })
+  if (secret) await h.call("setBackupKey", { id, secret: secret.trim() }, "Backup key stored")
+}
 async function googleSecret(id: string, clientId: string | undefined, h: Helpers) {
   const secret = await h.prompt(`Client secret for ${id}`, `The client secret of your Desktop app OAuth client${clientId ? ` (${clientId})` : ""}, shown when you created it (it starts with GOCSPX-). Stored encrypted on this OpenCode server; agents only see that it is set.`, { secret: true })
   if (!secret) return
