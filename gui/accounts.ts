@@ -7,7 +7,7 @@
 import ui from "@opencode/ui"
 
 /** Bump when this file changes, so the newest copy draws the page. */
-export const ACCOUNTS_KIT = 2
+export const ACCOUNTS_KIT = 3
 const REGISTRY = "oc-accounts"
 const POLL_S = 3
 const SIGNIN_POLL_S = 1.5
@@ -384,6 +384,73 @@ async function azureSecret(id: string, h: Helpers) {
   if (await h.call("setSecret", { id, secret }, "Secret stored") !== undefined) await h.call("signIn", { id })
 }
 
+const AWS: ServiceSpec = {
+  intro: "AWS accounts agents use with the AWS CLI (aws) in their own shell. You own sign-ins and permissions.",
+  removes: "Deletes its stored sign-in, SSH key and permission settings from this plugin. Nothing changes in AWS.",
+  summary: a => [a.expired ? "sign-in ran out" : a.signedIn ? a.who ?? "signed in" : "not signed in", a.awsAccount ? `AWS account ${a.awsAccount}` : undefined,
+    a.auth === "sso" ? [a.roleName, String(a.startUrl ?? "").replace(/^https?:\/\//, "")].filter(Boolean).join(" at ") : a.auth === "remote" ? "browser on another device" : "browser sign-in", a.label].filter(Boolean).join(" · "),
+  actions: (a, h) => [
+    { text: a.signedIn || a.expired ? "Sign in again" : "Sign in", variant: a.signedIn ? "ghost" : "contrast", run: () => awsSignIn(a.id, h) },
+    ...signedInActions(a, h),
+  ],
+  details: (a, h) => {
+    const running = (a.running ?? []) as { name: string; type: string; region: string; costPerHr?: number }[]
+    const burn = running.reduce((sum, item) => sum + (item.costPerHr ?? 0), 0)
+    const choices = (a.choices ?? []) as { accountId: string; accountName?: string; roleName: string }[]
+    const s = a.signIn as (SignIn & { paste?: boolean }) | undefined
+    return [
+      ...pageSignIn(a, h, "AWS", s?.paste ? "Sign in on the AWS page in any browser. AWS then shows a code: enter it here." : "Sign in on the AWS page in your browser, choose the identity agents should use and approve.", false,
+        [s?.paste ? ui.button({ text: "Enter the code…", size: "small", variant: "contrast", onPress: () => void awsCode(a.id, h) })
+          : ui.button({ text: "Browser on another device…", size: "small", variant: "ghost", onPress: () => void awsSignIn(a.id, h, true) })]),
+      ...errorLine(a, "AWS"),
+      ...(a.expired ? [note("AWS ends every sign-in after some hours. Sign in again to let agents continue.", "status-warning")] : []),
+      ...(a.root && a.signedIn ? [note("This is the root user, which nothing in AWS can limit. Ask your agent to help you set up a separate admin sign-in for everyday work.", "status-warning")] : []),
+      ui.row({ gap: 8, align: "center", wrap: true }, [
+        note(`Default region: ${a.region}`),
+        ui.button({ text: "Change", size: "small", variant: "ghost", onPress: async () => {
+          const region = await h.prompt("Default region", "Used when a command names no region.", { initial: a.region })
+          if (region) await h.call("updateAccount", { id: a.id, region: region.trim() }, "Saved")
+        } }),
+      ]),
+      ...(choices.length ? [ui.row({ gap: 8, align: "center" }, [note("AWS account and permission set"),
+        ui.select({ w: 320, value: a.accountId ? `${a.accountId} ${a.roleName}` : "", options: [...(a.accountId ? [] : [{ value: "", label: "Choose…" }]), ...choices.map(item => ({ value: `${item.accountId} ${item.roleName}`, label: `${item.accountName ?? item.accountId} · ${item.roleName}` }))],
+          onChange: event => { const [accountId, ...role] = String(event.value ?? "").split(" "); if (accountId) void h.call("updateAccount", { id: a.id, accountId, roleName: role.join(" ") }, "Saved") } })])] : []),
+      ...(running.length ? [note(`Running at the last check (${running.length}${burn ? `, about ${money(burn)}/hr at list prices` : ""}): ${running.map(item => `${item.name} (${item.type}, ${item.region}${item.costPerHr !== undefined ? `, ~${money(item.costPerHr)}/hr` : ""})`).join("; ")}`, "status-warning")] : []),
+    ]
+  },
+  labels: { read: "read", write: "change", spend: "create/start (costs)", delete: "delete", admin: "access & account", secrets: "show passwords & keys", ssh: "SSH & run on machines", scripts: "sign in other programs", ...ACCOUNT_LABELS },
+  groups: { AWS: ["read", "write", "spend", "delete", "admin", "secrets", "ssh", "scripts"], Account: ["manage", "remove"] },
+  defaultable: true,
+  settings: (state, h) => state.cli === "ready" ? [] : [ui.settingsRow({
+    id: "aws-cli", title: "AWS CLI", description: state.cli === "installing" ? "Installing the plugin's own copy…" : "The plugin's own copy (Pixi); nothing is installed system-wide.",
+  }, ui.button({ text: state.cli === "installing" ? "Installing…" : "Install", size: "small", variant: "contrast", disabled: state.cli === "installing", onPress: () => void h.call("installCli", {}, "The AWS CLI is installed") }))],
+  add: async h => {
+    const id = await askName(h, "AWS", "personal")
+    if (!id) return
+    const auth = await h.select("Sign in with", [
+      { value: "browser", label: "Browser on this computer", description: "The sign-in you use for the AWS console" },
+      { value: "remote", label: "Browser on another device", description: "AWS shows a code to enter here" },
+      { value: "sso", label: "IAM Identity Center", description: "Your organization's access portal (…awsapps.com/start)" },
+    ])
+    if (!auth) return
+    const startUrl = auth === "sso" ? await h.prompt("Access portal address", "From the IAM Identity Center dashboard or your administrator.", { placeholder: "https://example.awsapps.com/start" }) : undefined
+    if (auth === "sso" && !startUrl) return
+    const region = await h.prompt("Region", auth === "sso" ? "The region of IAM Identity Center; also the default for commands (changeable)." : "The default for commands; changeable at any time.", { initial: "us-east-1" })
+    if (!region) return
+    if (await h.call("createAccount", { id, auth, region: region.trim(), ...(startUrl && { startUrl: startUrl.trim() }) }, `Added ${id}`) === undefined) return
+    await awsSignIn(id, h)
+  },
+}
+async function awsSignIn(id: string, h: Helpers, remote = false) {
+  const started = await h.call<{ url?: string; code?: string; paste?: boolean }>("signIn", { id, ...(remote && { remote: true }) })
+  if (started?.paste) await awsCode(id, h, started.url)
+  else if (started?.url && !started.code) h.open(started.url)
+}
+async function awsCode(id: string, h: Helpers, url?: string) {
+  const code = await h.prompt("Code from AWS", `${url ? `Open this page in any browser and sign in: ${url}\n\n` : ""}AWS shows a code at the end of the sign-in; paste it here. The page's link can also be copied after you close this box.`)
+  if (code) await h.call("completeSignIn", { id, url: code.trim() }, "Signed in")
+}
+
 const GOOGLE_CLIENT_ID = /^[0-9]{3,30}-[a-z0-9_]{8,64}\.apps\.googleusercontent\.com$/
 const GOOGLE: ServiceSpec = {
   intro: "Google Drive, Docs, Sheets and Slides with your own OAuth client. You own sign-ins and permissions.",
@@ -696,7 +763,7 @@ const MACHINE: ServiceSpec = {
 }
 
 const SERVICES: Record<string, ServiceSpec> = {
-  github: GITHUB, atlassian: ATLASSIAN, azure: AZURE, google: GOOGLE, huggingface: HUGGINGFACE, m365: M365,
+  github: GITHUB, atlassian: ATLASSIAN, aws: AWS, azure: AZURE, google: GOOGLE, huggingface: HUGGINGFACE, m365: M365,
   machine: MACHINE, migadu: MIGADU, rhythms: RHYTHMS, runpod: RUNPOD,
 }
 
@@ -920,7 +987,7 @@ export function setupAccounts(ctx: WindowContext, plugin: AccountsPlugin): void 
       page = ctx.AddSettingsPage({
         id: "accounts", title: "Accounts", icon: "user",
         description: "Accounts your agents can act as, and who may do what. Agents use them from their own shell and never see the secrets.",
-        entries: [{ id: "accounts", title: "Accounts", description: "Sign-in and agent permissions for GitHub, Azure, Google, Atlassian, Microsoft 365, Hugging Face, RunPod, Migadu, Rhythms and machines", keywords: "accounts sign in login token permissions github azure google atlassian jira confluence m365 microsoft huggingface runpod migadu rhythms machines ssh export import oc-github oc-azure" }],
+        entries: [{ id: "accounts", title: "Accounts", description: "Sign-in and agent permissions for GitHub, AWS, Azure, Google, Atlassian, Microsoft 365, Hugging Face, RunPod, Migadu, Rhythms and machines", keywords: "accounts sign in login token permissions github aws amazon ec2 azure google atlassian jira confluence m365 microsoft huggingface runpod migadu rhythms machines ssh export import oc-github oc-aws oc-azure" }],
         render: view => {
           lastRender = Date.now()
           const list = services()
